@@ -1,247 +1,85 @@
 package ru.yandex.practicum.collector.mapper;
 
+import com.google.protobuf.Timestamp;
 import org.junit.jupiter.api.Test;
-import ru.yandex.practicum.collector.model.hub.*;
-import ru.yandex.practicum.collector.model.sensor.*;
+import ru.yandex.practicum.grpc.telemetry.event.*;
 import ru.yandex.practicum.kafka.telemetry.event.*;
 
 import java.time.Instant;
-import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class EventMapperTest {
+    private final SensorEventMapper sensors = new SensorEventMapper();
+    private final HubEventMapper hubs = new HubEventMapper();
+    private final Timestamp time = Timestamp.newBuilder().setSeconds(123).setNanos(456000000).build();
 
-    private final SensorEventMapper sensorMapper = new SensorEventMapper();
-    private final HubEventMapper hubMapper = new HubEventMapper();
+    private SensorEventProto.Builder sensor() {
+        return SensorEventProto.newBuilder().setId("sensor").setHubId("home").setTimestamp(time);
+    }
 
-    private final Instant timestamp =
-            Instant.parse("2024-08-06T15:11:24.157Z");
-
-    @Test
-    void shouldMapClimateSensorEvent() {
-        ClimateSensorEvent event = new ClimateSensorEvent();
-        initializeSensorEvent(event);
-
-        event.setTemperatureC(24);
-        event.setHumidity(60);
-        event.setCo2Level(800);
-
-        SensorEventAvro result = sensorMapper.toAvro(event);
-
-        assertSensorFields(result);
-        assertEquals(
-                new ClimateSensorAvro(24, 60, 800),
-                result.getPayload()
-        );
+    private HubEventProto.Builder hub() {
+        return HubEventProto.newBuilder().setHubId("home").setTimestamp(time);
     }
 
     @Test
-    void shouldMapLightSensorEvent() {
-        LightSensorEvent event = new LightSensorEvent();
-        initializeSensorEvent(event);
-
-        event.setLinkQuality(75);
-        event.setLuminosity(59);
-
-        SensorEventAvro result = sensorMapper.toAvro(event);
-
-        assertSensorFields(result);
-        assertEquals(
-                new LightSensorAvro(75, 59),
-                result.getPayload()
-        );
+    void mapsEverySensor() {
+        var climate = sensor().setClimateSensor(ClimateSensorProto.newBuilder()
+                .setTemperatureC(19).setHumidity(48).setCo2Level(600)).build();
+        var result = sensors.toAvro(climate);
+        assertEquals("sensor", result.getId());
+        assertEquals("home", result.getHubId());
+        assertEquals(Instant.ofEpochMilli(123456), result.getTimestamp());
+        assertEquals(new ClimateSensorAvro(19, 48, 600), result.getPayload());
+        assertEquals(new LightSensorAvro(72, 540), sensors.toAvro(sensor().setLightSensor(
+                LightSensorProto.newBuilder().setLinkQuality(72).setLuminosity(540)).build()).getPayload());
+        assertEquals(new MotionSensorAvro(64, true, 12), sensors.toAvro(sensor().setMotionSensor(
+                MotionSensorProto.newBuilder().setLinkQuality(64).setMotion(true).setVoltage(12)).build()).getPayload());
+        assertEquals(new TemperatureSensorAvro(-5, 23), sensors.toAvro(sensor().setTemperatureSensor(
+                TemperatureSensorProto.newBuilder().setTemperatureC(-5).setTemperatureF(23)).build()).getPayload());
+        assertEquals(new SwitchSensorAvro(false), sensors.toAvro(sensor().setSwitchSensor(
+                SwitchSensorProto.getDefaultInstance()).build()).getPayload());
     }
 
     @Test
-    void shouldMapMotionSensorEvent() {
-        MotionSensorEvent event = new MotionSensorEvent();
-        initializeSensorEvent(event);
-
-        event.setLinkQuality(80);
-        event.setMotion(true);
-        event.setVoltage(3000);
-
-        SensorEventAvro result = sensorMapper.toAvro(event);
-
-        assertSensorFields(result);
-        assertEquals(
-                new MotionSensorAvro(80, true, 3000),
-                result.getPayload()
-        );
+    void mapsDeviceChangesAndScenarioRemoval() {
+        var device = DeviceAddedEventProto.newBuilder().setId("sensor").setType(DeviceTypeProto.LIGHT_SENSOR);
+        assertEquals(new DeviceAddedEventAvro("sensor", DeviceTypeAvro.LIGHT_SENSOR),
+                hubs.toAvro(hub().setDeviceAdded(device).build()).getPayload());
+        assertEquals(new DeviceRemovedEventAvro("sensor"), hubs.toAvro(hub().setDeviceRemoved(
+                DeviceRemovedEventProto.newBuilder().setId("sensor")).build()).getPayload());
+        assertEquals(new ScenarioRemovedEventAvro("Night"), hubs.toAvro(hub().setScenarioRemoved(
+                ScenarioRemovedEventProto.newBuilder().setName("Night")).build()).getPayload());
     }
 
     @Test
-    void shouldMapSwitchSensorEvent() {
-        SwitchSensorEvent event = new SwitchSensorEvent();
-        initializeSensorEvent(event);
-
-        event.setState(true);
-
-        SensorEventAvro result = sensorMapper.toAvro(event);
-
-        assertSensorFields(result);
-        assertEquals(
-                new SwitchSensorAvro(true),
-                result.getPayload()
-        );
+    void preservesFalseZeroAndMissingValues() {
+        var scenario = ScenarioAddedEventProto.newBuilder().setName("Night")
+                .addCondition(ScenarioConditionProto.newBuilder().setSensorId("motion").setBoolValue(false))
+                .addCondition(ScenarioConditionProto.newBuilder().setSensorId("temp")
+                        .setType(ConditionTypeProto.TEMPERATURE).setOperation(ConditionOperationProto.LOWER_THAN)
+                        .setIntValue(0))
+                .addCondition(ScenarioConditionProto.newBuilder().setSensorId("switch").setType(ConditionTypeProto.SWITCH))
+                .addAction(DeviceActionProto.newBuilder().setSensorId("lamp").setType(ActionTypeProto.ACTIVATE))
+                .addAction(DeviceActionProto.newBuilder().setSensorId("ac").setType(ActionTypeProto.SET_VALUE).setValue(0));
+        var result = (ScenarioAddedEventAvro) hubs.toAvro(hub().setScenarioAdded(scenario).build()).getPayload();
+        assertEquals(false, result.getConditions().get(0).getValue());
+        assertEquals(0, result.getConditions().get(1).getValue());
+        assertEquals(ConditionOperationAvro.LOWER_THAN, result.getConditions().get(1).getOperation());
+        assertNull(result.getConditions().get(2).getValue());
+        assertNull(result.getActions().get(0).getValue());
+        assertEquals(0, result.getActions().get(1).getValue().intValue());
     }
 
     @Test
-    void shouldMapTemperatureSensorEvent() {
-        TemperatureSensorEvent event = new TemperatureSensorEvent();
-        initializeSensorEvent(event);
-
-        event.setTemperatureC(25);
-        event.setTemperatureF(77);
-
-        SensorEventAvro result = sensorMapper.toAvro(event);
-
-        assertSensorFields(result);
-        assertEquals(
-                new TemperatureSensorAvro(
-                        25,
-                        77
-                ),
-                result.getPayload()
-        );
-    }
-
-    @Test
-    void shouldMapDeviceAddedEvent() {
-        DeviceAddedEvent event = new DeviceAddedEvent();
-        initializeHubEvent(event);
-
-        event.setId("sensor-1");
-        event.setDeviceType(DeviceType.MOTION_SENSOR);
-
-        HubEventAvro result = hubMapper.toAvro(event);
-
-        assertHubFields(result);
-        assertEquals(
-                new DeviceAddedEventAvro(
-                        "sensor-1",
-                        DeviceTypeAvro.MOTION_SENSOR
-                ),
-                result.getPayload()
-        );
-    }
-
-    @Test
-    void shouldMapDeviceRemovedEvent() {
-        DeviceRemovedEvent event = new DeviceRemovedEvent();
-        initializeHubEvent(event);
-
-        event.setId("sensor-1");
-
-        HubEventAvro result = hubMapper.toAvro(event);
-
-        assertHubFields(result);
-        assertEquals(
-                new DeviceRemovedEventAvro("sensor-1"),
-                result.getPayload()
-        );
-    }
-
-    @Test
-    void shouldMapScenarioAddedEvent() {
-        ScenarioCondition motionCondition = new ScenarioCondition();
-        motionCondition.setSensorId("motion-1");
-        motionCondition.setType(ConditionType.MOTION);
-        motionCondition.setOperation(ConditionOperation.EQUALS);
-        motionCondition.setValue(1);
-
-        ScenarioCondition lightCondition = new ScenarioCondition();
-        lightCondition.setSensorId("light-1");
-        lightCondition.setType(ConditionType.LUMINOSITY);
-        lightCondition.setOperation(ConditionOperation.LOWER_THAN);
-        lightCondition.setValue(50);
-
-        DeviceAction action = new DeviceAction();
-        action.setSensorId("switch-1");
-        action.setType(ActionType.ACTIVATE);
-
-        ScenarioAddedEvent event = new ScenarioAddedEvent();
-        initializeHubEvent(event);
-
-        event.setName("Turn on light");
-        event.setConditions(List.of(motionCondition, lightCondition));
-        event.setActions(List.of(action));
-
-        HubEventAvro result = hubMapper.toAvro(event);
-
-        assertHubFields(result);
-
-        ScenarioAddedEventAvro payload = assertInstanceOf(
-                ScenarioAddedEventAvro.class,
-                result.getPayload()
-        );
-
-        assertEquals("Turn on light", payload.getName());
-
-        assertEquals(
-                List.of(
-                        new ScenarioConditionAvro(
-                                "motion-1",
-                                ConditionTypeAvro.MOTION,
-                                ConditionOperationAvro.EQUALS,
-                                true
-                        ),
-                        new ScenarioConditionAvro(
-                                "light-1",
-                                ConditionTypeAvro.LUMINOSITY,
-                                ConditionOperationAvro.LOWER_THAN,
-                                50
-                        )
-                ),
-                payload.getConditions()
-        );
-
-        assertEquals(
-                List.of(new DeviceActionAvro(
-                        "switch-1",
-                        ActionTypeAvro.ACTIVATE,
-                        null
-                )),
-                payload.getActions()
-        );
-    }
-
-    @Test
-    void shouldMapScenarioRemovedEvent() {
-        ScenarioRemovedEvent event = new ScenarioRemovedEvent();
-        initializeHubEvent(event);
-
-        event.setName("Turn on light");
-
-        HubEventAvro result = hubMapper.toAvro(event);
-
-        assertHubFields(result);
-        assertEquals(
-                new ScenarioRemovedEventAvro("Turn on light"),
-                result.getPayload()
-        );
-    }
-
-    private void initializeSensorEvent(SensorEvent event) {
-        event.setId("sensor-1");
-        event.setHubId("hub-1");
-        event.setTimestamp(timestamp);
-    }
-
-    private void initializeHubEvent(HubEvent event) {
-        event.setHubId("hub-1");
-        event.setTimestamp(timestamp);
-    }
-
-    private void assertSensorFields(SensorEventAvro result) {
-        assertEquals("sensor-1", result.getId());
-        assertEquals("hub-1", result.getHubId());
-        assertEquals(timestamp, result.getTimestamp());
-    }
-
-    private void assertHubFields(HubEventAvro result) {
-        assertEquals("hub-1", result.getHubId());
-        assertEquals(timestamp, result.getTimestamp());
+    void rejectsInvalidEvents() {
+        assertThrows(IllegalArgumentException.class, () -> hubs.toAvro(hub().build()));
+        assertThrows(IllegalArgumentException.class, () -> sensors.toAvro(sensor().build()));
+        assertThrows(IllegalArgumentException.class, () -> sensors.toAvro(sensor().clearTimestamp()
+                .setSwitchSensor(SwitchSensorProto.getDefaultInstance()).build()));
+        assertThrows(IllegalArgumentException.class, () -> hubs.toAvro(hub().setDeviceAdded(
+                DeviceAddedEventProto.newBuilder().setId("sensor").setTypeValue(99)).build()));
+        assertThrows(IllegalArgumentException.class, () -> hubs.toAvro(hub().setScenarioAdded(
+                ScenarioAddedEventProto.newBuilder().setName("Empty")).build()));
     }
 }

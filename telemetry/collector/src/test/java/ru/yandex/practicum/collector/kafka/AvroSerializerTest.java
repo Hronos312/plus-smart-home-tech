@@ -1,5 +1,6 @@
 package ru.yandex.practicum.collector.kafka;
 
+import ru.yandex.practicum.kafka.AvroSerializer;
 import org.apache.avro.io.DecoderFactory;
 import org.apache.avro.Schema;
 import org.apache.avro.generic.GenericDatumReader;
