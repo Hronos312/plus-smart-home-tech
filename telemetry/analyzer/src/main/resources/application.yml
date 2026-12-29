@@ -18,8 +18,6 @@ spring:
       enable-auto-commit: false
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
-    listener:
-      ack-mode: record
 
 topics:
   hubs: telemetry.hubs.v1
@@ -27,6 +25,9 @@ topics:
 groups:
   hubs: analyzer-hubs
   snapshots: analyzer-snapshots
+ack-mode:
+  hubs: BATCH
+  snapshots: RECORD
 
 grpc:
   client:
