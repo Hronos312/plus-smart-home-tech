@@ -1,5 +1,6 @@
 package ru.yandex.practicum.collector.kafka;
 
+import ru.yandex.practicum.kafka.AvroSerializer;
 import org.apache.avro.specific.SpecificRecord;
 import org.apache.kafka.clients.producer.MockProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;

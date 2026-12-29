@@ -8,7 +8,7 @@ import org.apache.kafka.common.serialization.StringSerializer;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import ru.yandex.practicum.collector.kafka.AvroSerializer;
+import ru.yandex.practicum.kafka.AvroSerializer;
 
 import java.util.HashMap;
 import java.util.Map;
